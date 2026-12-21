@@ -41,9 +41,14 @@ python "<base>/scripts/timesheet.py" <คำสั่ง> [ตัวเลือ
 | `preview YYYY-MM` หรือ `preview --week YYYY-MM-DD` | อ่าน Excel สร้าง preview และคำเตือน ไม่แตะ Workday |
 | `dryrun YYYY-MM [opts]` | เปิดฟอร์มใน Workday ทีละ entry แล้วกด Cancel ไม่บันทึก |
 | `fill YYYY-MM --confirmed [opts]` | กรอกจริง (กด OK ทีละ entry) ไม่กด Submit |
+| `version` | เวอร์ชันที่ติดตั้ง และเวอร์ชันล่าสุดบน GitHub |
+| `update` | แบบ clone: `git pull --ff-only` / แบบ plugin: พิมพ์วิธีอัปเดตใน Claude Code |
 
 ตัวเลือกของ dryrun/fill: `--only-date YYYY-MM-DD` (ซ้ำได้), `--skip-date YYYY-MM-DD` (ซ้ำได้),
 `--accept-under-8h`, `--person N`, `--port N`, `--ot yes|no` (ทับค่าใน config เฉพาะรอบนั้น) ใช้ `--week YYYY-MM-DD` แทนเดือนได้ ถ้า preview ทำแบบสัปดาห์
+
+ถ้าผลของสคริปต์ขึ้น `** มี workday-timesheet เวอร์ชันใหม่ ... **` ให้บอกผู้ใช้พร้อมวิธีอัปเดตที่สคริปต์พิมพ์
+แล้วทำงานต่อด้วยเวอร์ชันเดิมได้ ห้ามอัปเดต plugin หรือรัน `update` เองถ้าผู้ใช้ไม่ได้ขอ และห้ามอัปเดตระหว่าง fill
 
 ## ขั้นตอน
 

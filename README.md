@@ -21,7 +21,26 @@ Plugin นี้ให้ Claude Code อ่านคอลัมน์ของ
 /plugin install workday-timesheet@team-timesheet
 ```
 - ถ้า repo เป็น private ต้อง login GitHub ในเครื่องก่อน ด้วย `gh auth login` หรือ git credential
-- อัปเดตเป็นเวอร์ชันใหม่ด้วย `/plugin marketplace update team-timesheet`
+
+## อัปเดตเวอร์ชัน
+ทุกครั้งที่รัน preview/dryrun/fill สคริปต์จะเช็คเวอร์ชันล่าสุดจาก GitHub (ไม่เกินทุก 6 ชั่วโมง, รอไม่เกิน 3 วินาที,
+ไม่มีเน็ตก็รันต่อได้) ถ้ามีเวอร์ชันใหม่จะขึ้นข้อความ `** มี workday-timesheet เวอร์ชันใหม่ ... **` พร้อมวิธีอัปเดต
+สคริปต์แค่แจ้ง ไม่ดาวน์โหลดโค้ดใหม่มารันเอง ปิดการเช็คได้ด้วยตัวแปร `TIMESHEET_NO_UPDATE_CHECK=1`
+
+ติดตั้งเป็น plugin (Claude Code ไม่อัปเดต marketplace ของทีมเองถ้าไม่เปิด auto-update):
+- ใน Claude Code: `/plugin` > Marketplaces > `team-timesheet` > Update marketplace แล้วพิมพ์ `/reload-plugins`
+- หรือในเทอร์มินัล:
+  ```
+  claude plugin marketplace update team-timesheet
+  claude plugin update workday-timesheet@team-timesheet
+  ```
+- ให้อัปเดตเองตอนเปิด Claude Code: `/plugin` > Marketplaces > `team-timesheet` > เปิด auto-update
+
+clone repo มารันเอง:
+```
+python timesheet.py version    เวอร์ชันที่ติดตั้ง และเวอร์ชันล่าสุดบน GitHub
+python timesheet.py update     git pull --ff-only ให้ (ไม่ทำถ้ามีไฟล์ที่แก้ค้างไว้)
+```
 
 ## ใช้งาน
 พิมพ์คุยกับ Claude ได้ตามปกติ เช่น:
@@ -89,8 +108,8 @@ test ไม่อยู่ใน repo เพราะใช้ข้อมูล
 
 ขั้นตอนออกเวอร์ชันใหม่:
 1. เพิ่ม `version` ทั้งใน `plugins/workday-timesheet/.claude-plugin/plugin.json` และใน `.claude-plugin/marketplace.json`
-2. push ขึ้น repo
-3. ผู้ใช้รัน `/plugin marketplace update team-timesheet`
+2. push ขึ้น repo (branch `main`) สคริปต์ของผู้ใช้อ่านเวอร์ชันล่าสุดจาก `plugin.json` บน `main` ตาม `repository` ใน `plugin.json`
+3. ผู้ใช้จะเห็นข้อความแจ้งเวอร์ชันใหม่ตอนรัน แล้วอัปเดตตามหัวข้อ "อัปเดตเวอร์ชัน"
 
 ### โครงสร้าง
 ```
