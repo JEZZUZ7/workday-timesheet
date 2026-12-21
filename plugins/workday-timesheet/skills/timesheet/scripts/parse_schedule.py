@@ -40,6 +40,9 @@ DEFAULT_CONFIG = {
     "contract_sheet": "Contract",
     "output_dir": "output",
     "person_column": "",
+    # ตำแหน่งเบิก OT ได้หรือไม่ (ของแต่ละคน ตั้งด้วย setup --ot yes|no) None = ยังไม่ได้ถาม
+    # false: ชั่วโมงนอกเวลากรอกเป็น Additional แทน Overtime และ comment ไม่มีคำว่า OT
+    "ot_eligible": None,
     "regular_window": "08:00-18:00",
     "min_regular_hours": 8,
     "pad_regular_from_hours": 6,
@@ -50,6 +53,13 @@ DEFAULT_CONFIG = {
         "leave": {"rgb": ["FFFFC000"]},
     },
     "ignore_free_text": ["Leave", "A leave"],
+    # Role -> Time Type ที่ใช้ได้ทุกทีม (team config เพิ่ม/ทับได้) ชื่อ Role เทียบแบบ role_key()
+    "workday": {
+        # งานลูกค้า (ต้องมีเลขสัญญา): ค้น "<เลขสัญญา> <task>" แล้วเลือกตัวที่ลงท้ายด้วย "> <task>"
+        "project_task_by_role": {"Presale": "Pre-Sales"},          # Presale > Pre-Sales
+        # งาน Inhouse (ไม่มีเลขสัญญา): Time Entry Code
+        "inhouse_code_by_role": {"Management": "Management"},
+    },
 }
 
 TIME_RE = re.compile(r"(\d{1,2})\s*[:.]\s*(\d{2})\s*-\s*(\d{1,2})\s*[:.]\s*(\d{2})")
@@ -70,6 +80,8 @@ def _merge(base: dict, override: dict) -> dict:
 
 
 USER_CONFIG = "config.yaml"                 # config ของผู้ใช้ใน home_dir()
+# คีย์ที่ตั้งได้เฉพาะใน config ของผู้ใช้ (team config อยู่ในโฟลเดอร์ที่หลายคนแก้ได้ ห้ามกำหนดโปรแกรมที่จะรัน)
+USER_ONLY_WORKDAY_KEYS = ("browser_path",)
 TEAM_CONFIG_NAME = "timesheet.team.yaml"    # ชื่อไฟล์ team config ที่ setup หาใน OneDrive
 
 
@@ -97,7 +109,10 @@ def load_config(path: Path | None = None) -> dict:
         team = Path(os.path.expandvars(team))
         if not team.exists():
             raise SystemExit(f"ไม่พบ team config: {team} (รัน setup ใหม่ หรือแก้ team_config ใน {path})")
-        cfg = _merge(cfg, read_yaml(team))
+        team_cfg = read_yaml(team)
+        for key in USER_ONLY_WORKDAY_KEYS:
+            (team_cfg.get("workday") or {}).pop(key, None)
+        cfg = _merge(cfg, team_cfg)
     cfg = _merge(cfg, user)
     cfg["base_dir"] = path.resolve().parent
     return cfg
@@ -170,9 +185,29 @@ def person_of(cfg: dict) -> str:
     return person
 
 
+WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def safe_dir_name(name: str) -> str:
+    """ชื่อคนจากหัวคอลัมน์ Excel (ใครแก้ไฟล์ก็ได้) ใช้เป็นชื่อโฟลเดอร์ย่อยได้อย่างปลอดภัย กัน ".." และ path เต็ม"""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", str(name)).strip(" .")
+    if cleaned.split(".")[0].upper() in WINDOWS_RESERVED:
+        cleaned = f"_{cleaned}"
+    return cleaned or "_"
+
+
+def data_subdir(cfg: dict, key: str, value: str) -> Path:
+    """โฟลเดอร์ใน data dir ต่อคน: value (เช่น output_dir) ต้องเป็น path ย่อยของ data dir"""
+    base = Path(cfg["base_dir"]).resolve()
+    path = (base / value).resolve()
+    if path != base and base not in path.parents:
+        raise SystemExit(f"{key} ต้องเป็นโฟลเดอร์ย่อยใน {base} (ได้ {value!r})")
+    return path / safe_dir_name(person_of(cfg))
+
+
 def output_dir(cfg: dict) -> Path:
     """แยกโฟลเดอร์ output ต่อคน (เครื่องเดียวใช้หลายคนได้ไม่ทับกัน)"""
-    return cfg["base_dir"] / cfg["output_dir"] / person_of(cfg)
+    return data_subdir(cfg, "output_dir", cfg["output_dir"])
 
 
 # ---------------------------------------------------------------- time helpers
@@ -467,6 +502,26 @@ def pad_regular(entries: list[Entry], need: int, cfg: dict) -> tuple[list[Entry]
     return out, sorted(added)
 
 
+def role_key(role: str) -> str:
+    """ชื่อ Role สำหรับจับคู่: ไม่สนตัวพิมพ์ ช่องว่าง ขีด และ s ท้ายคำ
+    เช่น Presale, Presales, Pre-Sale, Pre-Sales -> 'presale'"""
+    key = re.sub(r"[\s\-_./]+", "", str(role or "")).casefold()
+    return key[:-1] if len(key) > 3 and key.endswith("s") else key
+
+
+def lookup_role(mapping: dict | None, role: str):
+    """ค่าของ Role ใน mapping (ตรงตัวก่อน แล้วค่อยเทียบด้วย role_key) ไม่เจอคืน None"""
+    if not mapping:
+        return None
+    if role in mapping:
+        return mapping[role]
+    key = role_key(role)
+    if not key:
+        return None
+    # ไล่จากท้าย: คีย์ที่ team config เพิ่มต่อท้ายค่าตั้งต้น ชนะค่าตั้งต้นที่สะกดต่างกัน
+    return next((value for name, value in reversed(list(mapping.items())) if role_key(name) == key), None)
+
+
 def mapping_warnings(entries: list[Entry], cfg: dict) -> list[Warn]:
     """entry ที่น่าจะกรอก Workday ไม่ได้: เลขสัญญาผิดรูปแบบ หรือ Role ไม่อยู่ในการจับคู่ของ team config"""
     wd = cfg.get("workday") or {}
@@ -477,7 +532,7 @@ def mapping_warnings(entries: list[Entry], cfg: dict) -> list[Warn]:
         role = repr(e.role) if e.role else "(ไม่มี Role)"
         if e.contract == INHOUSE:
             codes = wd.get("inhouse_code_by_role")
-            problem = (codes is not None and e.role not in codes
+            problem = (codes is not None and lookup_role(codes, e.role) is None
                        and ("UNKNOWN_ROLE", f"Inhouse Role {role} ไม่มีใน inhouse_code_by_role ของ team config "
                                             "จะกรอกไม่ได้ (แก้ Role ใน Excel หรือให้คนดูแลทีมเพิ่ม)"))
         elif not CONTRACT_ID_RE.fullmatch(e.contract):
@@ -485,7 +540,7 @@ def mapping_warnings(entries: list[Entry], cfg: dict) -> list[Warn]:
                                           "อาจหา Time Type ใน Workday ไม่เจอ")
         else:
             tasks = wd.get("project_task_by_role")
-            problem = (tasks is not None and e.role not in tasks and not wd.get("default_project_task")
+            problem = (tasks is not None and lookup_role(tasks, e.role) is None and not wd.get("default_project_task")
                        and ("UNKNOWN_ROLE", f"{e.contract} Role {role} ไม่มีใน project_task_by_role ของ team config"))
         if problem and (e.date, *problem) not in seen:
             seen.add((e.date, *problem))
@@ -654,6 +709,23 @@ PREVIEW_HEADERS = ["Date", "DayType", "Contract", "Contract No", "Customer", "Pr
 WARN_HEADERS = ["Date", "Code", "Message"]
 
 
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def csv_safe(value):
+    """กัน CSV/formula injection: ข้อความจาก Excel ของทีม (ใครแก้ก็ได้) ที่ขึ้นต้นด้วย = + - @ จะถูก Excel
+    ตีความเป็นสูตรตอนเปิดไฟล์ CSV จึงใส่ ' นำหน้า"""
+    return f"'{value}" if isinstance(value, str) and value.startswith(FORMULA_PREFIXES) else value
+
+
+def keep_text(sheet) -> None:
+    """openpyxl ถือว่าข้อความที่ขึ้นต้นด้วย = เป็นสูตร บังคับให้เป็นข้อความ (ค่าที่อ่านกลับยังเหมือนเดิม)"""
+    for row in sheet.iter_rows(min_row=2):
+        for cell in row:
+            if cell.data_type == "f":
+                cell.data_type = "s"
+
+
 def write_outputs(entries: list[Entry], warns: list[Warn], contracts: dict[str, ContractInfo],
                   out_dir: Path, label: str) -> tuple[Path, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -669,6 +741,8 @@ def write_outputs(entries: list[Entry], warns: list[Warn], contracts: dict[str, 
     ws_w.append(WARN_HEADERS)
     for w in warns:
         ws_w.append([w.date, w.code, w.message])
+    keep_text(ws)
+    keep_text(ws_w)
 
     widths = {"Date": 12, "Project Name": 40, "Note": 24, "Job": 60, "Message": 100}
     for sheet in (ws, ws_w):
@@ -685,7 +759,7 @@ def write_outputs(entries: list[Entry], warns: list[Warn], contracts: dict[str, 
     with open(warn_csv, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
         writer.writerow(WARN_HEADERS)
-        writer.writerows([w.date.isoformat(), w.code, w.message] for w in warns)
+        writer.writerows([w.date.isoformat(), w.code, csv_safe(w.message)] for w in warns)
     return preview, warn_csv
 
 
@@ -706,6 +780,23 @@ def print_summary(entries: list[Entry], warns: list[Warn], days: list[Day], firs
         print(f"  {w.date:%Y-%m-%d} {w.code:<17} {w.message}")
     if any(w.code == "UNDER_8H" for w in warns):
         print("\n** มีวันทำงานที่ชั่วโมงปกติไม่ครบ ตรวจก่อนนำไปกรอก Workday **")
+
+
+def print_ot_note(entries: list[Entry], days: list[Day], cfg: dict) -> None:
+    """ชั่วโมงนอกเวลากรอกเป็นอะไร ขึ้นกับ ot_eligible ของผู้ใช้ (วันลาไม่กรอกอัตโนมัติจึงไม่นับ)"""
+    leave = {d.date for d in days if d.day_type == LEAVE}
+    outside = [e for e in entries if e.category == OT and e.date not in leave]
+    if not outside:
+        return
+    hours = sum(e.hours for e in outside)
+    eligible = cfg.get("ot_eligible")
+    if eligible is None:
+        print(f"\n** มีชั่วโมงนอกเวลา {hours:g} ชม. ({len(outside)} entry) แต่ยังไม่ได้ระบุว่าตำแหน่งเบิก OT ได้หรือไม่: "
+              "ถามผู้ใช้แล้วรัน setup --ot yes หรือ setup --ot no ก่อน dryrun **")
+    elif eligible:
+        print(f"\nชั่วโมงนอกเวลา {hours:g} ชม. จะกรอกเป็น OT")
+    else:
+        print(f"\nตำแหน่งเบิก OT ไม่ได้: ชั่วโมงนอกเวลา {hours:g} ชม. จะกรอกเป็น Additional (comment ไม่ใส่คำว่า OT)")
 
 
 def parse_args(argv=None):
@@ -744,6 +835,7 @@ def main(argv=None) -> int:
 
     print(f"{person}: {first} ถึง {last}\n")
     print_summary(entries, warns, days, first, last)
+    print_ot_note(entries, days, cfg)
     print(f"\nบันทึก {preview}\nบันทึก {warn_csv}")
     return 0
 

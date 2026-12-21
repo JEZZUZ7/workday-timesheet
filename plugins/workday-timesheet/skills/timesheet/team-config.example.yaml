@@ -28,6 +28,13 @@ workday:
     comment: "Comment"
     hours: "Hours"
   overtime_calculation: "<ค่าที่เลือกในช่อง OT>"
+  # คนที่ตำแหน่งเบิก OT ไม่ได้ (ot_eligible: false ใน config ของแต่ละคน ตั้งด้วย setup --ot no)
+  # ชั่วโมงนอกเวลาเลือกค่าตัวแรกที่ขึ้นต้นด้วยค่านี้ และ comment ไม่ใส่คำว่า OT (ค่าตั้งต้น "Additional")
+  # additional_calculation: "Additional"
+  # ชื่อ Role เทียบแบบไม่สนตัวพิมพ์ ช่องว่าง ขีด และ s ท้ายคำ (Presale = Presales = Pre-Sale = Pre-Sales)
+  # มีค่าตั้งต้นในโค้ดอยู่แล้ว (ใส่ซ้ำหรือทับในนี้ได้):
+  #   project_task_by_role: Presale -> "Pre-Sales"      (Time Type: <เลขสัญญา> ... > Presale > Pre-Sales)
+  #   inhouse_code_by_role: Management -> "Management"  (กรอกเหมือน Meeting ไม่ต้องมีเลขสัญญา)
   # งานลูกค้า: ค้น Time Type ด้วย "<เลขสัญญา> <task>" แล้วเลือกตัวที่ลงท้ายด้วย "> <task>"
   project_task_by_role:
     <Role ในตาราง>: "<ชื่อ task ใน Workday>"

@@ -47,12 +47,15 @@ Plugin นี้ให้ Claude Code อ่านคอลัมน์ของ
 
 | ไฟล์ | |
 |---|---|
-| `config.yaml` | ชื่อคอลัมน์ของคุณ และ path ของ team config |
+| `config.yaml` | ชื่อคอลัมน์ของคุณ, path ของ team config และ `ot_eligible` (ตำแหน่งเบิก OT ได้หรือไม่) |
 | `output\<ชื่อ>\` | preview, คำเตือน, รายงาน `fill_<เดือน>.csv`, log `filled_<เดือน>.json` และภาพหน้าจอ |
 | `wd-profile\<ชื่อ>\` | session ที่ login Workday ไว้ **ห้ามแชร์หรือ copy ให้คนอื่น** |
 | `.venv\` | แพ็กเกจ Python ที่สคริปต์ติดตั้งให้ |
 
 - สคริปต์อ่านวันที่ได้ทุกรูปแบบตาม Locale ในบัญชี Workday เช่น `15/10/2026`, `10/15/2026`, `October 15, 2026` ไม่ต้องตั้งค่าเพิ่ม
+- ตอน setup จะถามว่าตำแหน่งของคุณเบิก OT ได้หรือไม่ (เก็บเป็น `ot_eligible`)
+  ถ้าเบิกไม่ได้ (เช่น manager) ชั่วโมงนอกเวลาจะกรอก Time Entry Calculation เป็น Additional แทน Overtime
+  และ comment ไม่ใส่คำว่า OT เปลี่ยนภายหลังได้ด้วย `setup --ot yes` หรือ `setup --ot no`
 - ถ้าต้องการย้ายโฟลเดอร์ข้อมูล ให้ตั้ง environment variable `TIMESHEET_HOME`
 
 ## สำหรับคนดูแลทีม: team config

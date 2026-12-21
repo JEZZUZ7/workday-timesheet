@@ -3,10 +3,10 @@
 สร้าง venv ใน data dir และติดตั้งแพ็กเกจให้เองครั้งแรก (และเมื่อ requirements.txt เปลี่ยน)
 แล้วส่งต่อให้สคริปต์ใน venv
 
-    python timesheet.py setup [--team-config P] [--excel P] [--person N] [--show]
+    python timesheet.py setup [--team-config P] [--excel P] [--person N] [--ot yes|no] [--show]
     python timesheet.py preview 2026-10 [--person N]
     python timesheet.py preview --week 2026-10-26
-    python timesheet.py dryrun 2026-10 [--only-date D] [--skip-date D] [--accept-under-8h]
+    python timesheet.py dryrun 2026-10 [--only-date D] [--skip-date D] [--accept-under-8h] [--ot yes|no]
     python timesheet.py fill 2026-10 --confirmed [ตัวเลือกเดียวกับ dryrun]
 
 fill ต้องใส่ --confirmed: ใส่ได้เฉพาะเมื่อผู้ใช้ยืนยันให้กรอกจริงแล้วเท่านั้น

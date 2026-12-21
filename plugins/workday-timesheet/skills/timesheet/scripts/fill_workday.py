@@ -5,11 +5,17 @@
     python fill_workday.py --month 2026-10 --dry-run   เปิดฟอร์มและเลือกค่าให้ดู แล้วกด Cancel ไม่บันทึก
     python fill_workday.py --month 2026-10             กรอกจริง (กด OK ทีละ entry)
     python fill_workday.py --week 2026-10-26
+    python fill_workday.py --month 2026-10 --ot no      ทับค่า ot_eligible ใน config (ตำแหน่งเบิก OT ไม่ได้)
 
 ถ้ามี Edge ที่เปิด debug port 9222 อยู่ (จากรอบก่อน) จะต่อเข้าไปใช้ session เดิม
 ไม่งั้นจะเปิด Edge แยก process ด้วย profile ใน wd-profile/<ชื่อ> ให้ผู้ใช้ login เอง สคริปต์จบแล้ว Edge ยังเปิดอยู่
 ต้องตั้ง Workday เป็นภาษา English (ข้อความบนหน้าใช้จับ dialog และปุ่ม)
 URL, ชื่อช่อง และการจับคู่ Role กับ Time Type มาจากหัวข้อ workday ใน team config
+
+ชั่วโมงนอกเวลา (category OT ใน preview) กรอกตาม ot_eligible ใน config ของผู้ใช้:
+  true  = Time Entry Calculation เป็น overtime_calculation และ comment ขึ้นต้นด้วย "OT <เวลา>"
+  false = ตำแหน่งเบิก OT ไม่ได้ (เช่น manager): ใช้ additional_calculation และ comment ไม่มีคำว่า OT
+  ไม่ได้ตั้ง = ถ้ามีชั่วโมงนอกเวลา จบด้วย exit code 6 ให้ถามผู้ใช้แล้วตั้งด้วย setup --ot yes|no
 """
 from __future__ import annotations
 
@@ -31,10 +37,11 @@ import openpyxl
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-from parse_schedule import (INHOUSE, OT, TIME_RE, _merge, day_segments, load_config, output_dir, parse_time_ranges,
-                            person_of, require_team)
+from parse_schedule import (INHOUSE, OT, TIME_RE, _merge, csv_safe, data_subdir, day_segments, load_config,
+                            lookup_role, output_dir, parse_time_ranges, person_of, require_team)
 
 DIALOG = '[data-automation-id="popUpDialog"]'
+NEED_OT_ANSWER = 6  # exit code: มีชั่วโมงนอกเวลาแต่ยังไม่ได้ถามว่าตำแหน่งเบิก OT ได้หรือไม่
 MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
           "November", "December"]
 
@@ -55,6 +62,8 @@ WORKDAY_DEFAULTS = {
     "default_project_task": "",
     "inhouse_code_by_role": {},
     "overtime_calculation": "",
+    # ตำแหน่งที่เบิก OT ไม่ได้: ค่าในช่อง calculation (เลือกตัวแรกที่ขึ้นต้นด้วยค่านี้)
+    "additional_calculation": "Additional",
     "skip_leave_days": True,
 }
 
@@ -154,12 +163,12 @@ def read_preview(path: Path) -> tuple[list[Row], list[tuple[dt.date, str, str]]]
 def time_type_target(row: Row, wd: dict) -> tuple[list[str], callable, str]:
     """คืน (คำค้นที่จะลอง, ฟังก์ชันตรวจตัวเลือก, คำอธิบาย) ของ Time Type"""
     if row.contract == INHOUSE:
-        code = wd["inhouse_code_by_role"].get(row.role)
+        code = lookup_role(wd["inhouse_code_by_role"], row.role)
         if not code:
             raise FillError(f"ไม่มี Time Entry Code สำหรับ Inhouse role {row.role!r} "
                             "(เพิ่ม workday.inhouse_code_by_role ใน team config)")
         return [code], (lambda text: text == code), code
-    task = wd["project_task_by_role"].get(row.role) or wd["default_project_task"]
+    task = lookup_role(wd["project_task_by_role"], row.role) or wd["default_project_task"]
     if not task:
         raise FillError(f"ไม่มี task สำหรับ role {row.role!r} (เพิ่ม workday.project_task_by_role ใน team config)")
     return ([f"{row.contract} {task}", row.contract],
@@ -197,13 +206,35 @@ def job_for(row: Row) -> str:
     return "\n".join(_strip_times(line) for line in ([x for x in lines if keep(x)] or lines))
 
 
-def comment_for(row: Row) -> str:
-    """OT ขึ้นต้นด้วยช่วงเวลา (Workday ไม่มีช่องเวลาเริ่ม-จบ) ส่วนชั่วโมงปกติใส่แค่รายละเอียดงาน"""
+def comment_for(row: Row, ot_eligible: bool = True) -> str:
+    """นอกเวลาขึ้นต้นด้วยช่วงเวลา (Workday ไม่มีช่องเวลาเริ่ม-จบ) ส่วนชั่วโมงปกติใส่แค่รายละเอียดงาน
+
+    ตำแหน่งที่เบิก OT ไม่ได้ไม่ใส่คำว่า OT
+    """
     job = job_for(row)
     if row.category != OT:
         return job
-    prefix = f"OT {row.start}-{row.end}"
+    prefix = f"{'OT ' if ot_eligible else ''}{row.start}-{row.end}"
     return f"{prefix} | {job}" if job else prefix
+
+
+def calculation_for(row: Row, wd: dict, ot_eligible: bool = True):
+    """(ค่าที่ค้นในช่อง calculation, ตัวตรวจข้อความที่เลือก) หรือ None ถ้าเป็นชั่วโมงปกติ"""
+    if row.category != OT:
+        return None
+    if ot_eligible:
+        calc = wd["overtime_calculation"]
+        return calc, lambda text: text == calc
+    calc = wd["additional_calculation"]
+    return calc, lambda text: text.casefold().startswith(calc.casefold())
+
+
+def ot_eligible_of(cfg: dict, override: str | None = None) -> bool | None:
+    """--ot yes|no ทับค่า ot_eligible ใน config (None = ยังไม่ได้ถามผู้ใช้)"""
+    if override:
+        return override == "yes"
+    value = cfg.get("ot_eligible")
+    return None if value is None else bool(value)
 
 
 def event_matches(label: str, selected: str, row: Row) -> bool:
@@ -231,12 +262,14 @@ def workday_config(cfg: dict) -> dict:
     return _merge(WORKDAY_DEFAULTS, cfg.get("workday") or {})
 
 
-def check_workday(wd: dict, rows: list[Row]) -> None:
+def check_workday(wd: dict, rows: list[Row], ot_eligible: bool = True) -> None:
     """ค่าที่ต้องมีใน team config ก่อนเปิด browser"""
     missing = [k for k in ("url", "enter_time_path") if not wd.get(k)]
+    if wd.get("url") and urlparse(wd["url"]).scheme != "https":
+        raise SystemExit(f"workday.url ต้องขึ้นต้นด้วย https:// (ได้ {wd['url']!r})")
     if any(r.category == OT for r in rows):
-        missing += [k for k, v in (("fields.calculation", wd["fields"]["calculation"]),
-                                   ("overtime_calculation", wd["overtime_calculation"])) if not v]
+        calc = "overtime_calculation" if ot_eligible else "additional_calculation"
+        missing += [k for k, v in (("fields.calculation", wd["fields"]["calculation"]), (calc, wd[calc])) if not v]
     if missing:
         raise SystemExit(f"team config ไม่มีค่า workday: {', '.join(missing)}")
 
@@ -245,10 +278,18 @@ def workday_host(wd: dict) -> str:
     return urlparse(wd["url"]).netloc
 
 
+def on_workday(url: str, wd: dict) -> bool:
+    """หน้านี้อยู่บน host ของ Workday จริง (เทียบ host ตรงตัว ไม่ใช่แค่มีชื่อ host อยู่ใน URL)"""
+    parsed = urlparse(url)
+    return parsed.scheme == "https" and parsed.netloc.casefold() == workday_host(wd).casefold()
+
+
 class Workday:
-    def __init__(self, page, dry_run: bool, date_format: str = "%d/%m/%Y", fields: dict | None = None):
+    def __init__(self, page, dry_run: bool, date_format: str = "%d/%m/%Y", fields: dict | None = None,
+                 ot_eligible: bool = True):
         self.page = page
         self.dry_run = dry_run
+        self.ot_eligible = ot_eligible
         self.date_format = date_format
         self.fields = fields or WORKDAY_DEFAULTS["fields"]
         page.set_default_timeout(15000)
@@ -310,6 +351,7 @@ class Workday:
         return [lb for lb in labels if "|" in lb and event_date(lb) == date]
 
     def open_dialog(self, date: dt.date) -> None:
+        self.cancel()  # dialog ที่ค้างจากรอบก่อน (ยังไม่ได้บันทึก) บังปฏิทินจนคลิกช่องวันที่ไม่ได้
         self.goto_month(date)
         cell = self.page.locator(f'[data-automation-id="calendarDateCell-{date.month - 1}-{date.day}"]')
         # หลังกด OK ฉากบังของ dialog ยังค้างอยู่ครู่หนึ่ง และปฏิทินอาจ render ใหม่ จึงลองซ้ำ
@@ -372,12 +414,13 @@ class Workday:
         # เลือก Time Type แล้วฟอร์มโหลดช่อง Details ใหม่ ต้องรอให้นิ่งก่อน
         dialog.get_by_role("textbox", name=f["calculation"] or f["comment"], exact=True).wait_for()
         time.sleep(1)
-        if row.category == OT:
-            calc = wd["overtime_calculation"]
-            self.select_prompt(f["calculation"], [calc], lambda text: text == calc)
+        calc = calculation_for(row, wd, self.ot_eligible)
+        if calc:
+            self.select_prompt(f["calculation"], [calc[0]], calc[1])
             time.sleep(1)
+        text = comment_for(row, self.ot_eligible)
         comment = dialog.get_by_role("textbox", name=f["comment"], exact=True)
-        comment.fill(comment_for(row))
+        comment.fill(text)
         # Hours กรอกท้ายสุด เพราะการเลือก prompt ทำให้ฟอร์มรีเซ็ตค่า Hours
         hours = dialog.get_by_role("textbox", name=f["hours"], exact=True)
         for _ in range(3):
@@ -393,7 +436,7 @@ class Workday:
                 pass
         else:
             raise FillError(f"กรอก Hours ไม่ติด (ค่าในช่อง {hours.input_value()!r})")
-        if comment.input_value() != comment_for(row):
+        if comment.input_value() != text:
             raise FillError("Comment ถูกล้างหลังกรอก Hours")
         return selected
 
@@ -439,8 +482,8 @@ EDGE_PATHS = [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
 
 
 def profile_path(cfg: dict) -> Path:
-    """session ที่ login Workday ไว้ ห้ามแชร์ให้คนอื่น"""
-    return cfg["base_dir"] / workday_config(cfg)["profile_dir"] / person_of(cfg)
+    """session ที่ login Workday ไว้ ห้ามแชร์ให้คนอื่น (จึงต้องอยู่ใน data dir เท่านั้น ห้ามชี้ไปโฟลเดอร์ที่ sync/แชร์)"""
+    return data_subdir(cfg, "workday.profile_dir", workday_config(cfg)["profile_dir"])
 
 
 def find_edge(wd: dict) -> str:
@@ -482,7 +525,7 @@ def connect(pw, cfg: dict, port: int):
                                      f"{profile_path(cfg)} เปิดอยู่ ให้ปิดก่อนแล้วรันใหม่ หรือใช้ --port อื่น")
                 time.sleep(1)
     pages = [p for ctx in browser.contexts for p in ctx.pages]
-    workday = [p for p in pages if workday_host(workday_config(cfg)) in p.url]
+    workday = [p for p in pages if on_workday(p.url, workday_config(cfg))]
     return (workday or pages)[-1] if pages else browser.contexts[0].new_page()
 
 
@@ -492,7 +535,7 @@ def wait_enter_time(page, cfg: dict, minutes: float = 15) -> None:
     header = page.locator('[data-automation-id="pageHeaderTitleText"]:text-is("Enter Time")')
     if not header.count():
         try:
-            if workday_host(wd) not in page.url:  # Edge ที่สคริปต์เปิดโหลด URL นี้อยู่แล้ว
+            if not on_workday(page.url, wd):  # Edge ที่สคริปต์เปิดโหลด URL นี้อยู่แล้ว
                 page.goto(url)
         except PlaywrightError:
             pass  # ถูก redirect ไปหน้า login (SSO) ระหว่างโหลด เป็นเรื่องปกติ
@@ -543,6 +586,7 @@ def main(argv=None) -> int:
     p.add_argument("--person", help="ชื่อหัวคอลัมน์ของคน (ทับค่า person_column ใน config)")
     p.add_argument("--port", type=int, default=9222)
     p.add_argument("--config", type=Path, help="config ของผู้ใช้ (ค่าตั้งต้นอยู่ใน data dir)")
+    p.add_argument("--ot", choices=["yes", "no"], help="ตำแหน่งเบิก OT ได้หรือไม่ (ทับค่า ot_eligible ใน config)")
     args = p.parse_args(argv)
 
     cfg = load_config(args.config)
@@ -560,7 +604,19 @@ def main(argv=None) -> int:
         rows = [r for r in rows if r.date in args.only_date]
     rows = [r for r in rows if r.date not in args.skip_date]
     print(f"{person_of(cfg)}: อ่าน {preview}: {len(rows)} entry{' (dry-run)' if args.dry_run else ''}")
-    check_workday(wd, rows)
+    ot_eligible = ot_eligible_of(cfg, args.ot)
+    skip_leave = wd.get("skip_leave_days", True)
+    outside = [r for r in rows if r.category == OT and not (skip_leave and r.day_type == "Leave")]
+    if outside and ot_eligible is None:
+        print(f"มีชั่วโมงนอกเวลา {len(outside)} entry แต่ยังไม่ได้ระบุว่าตำแหน่งของคุณเบิก OT ได้หรือไม่\n"
+              "ถามผู้ใช้แล้วรัน setup --ot yes (เบิกได้: กรอกเป็น OT) หรือ setup --ot no (เบิกไม่ได้: กรอกเป็น Additional)")
+        return NEED_OT_ANSWER
+    ot_eligible = True if ot_eligible is None else ot_eligible
+    check_workday(wd, rows, ot_eligible)
+    if outside:
+        calc = wd["overtime_calculation" if ot_eligible else "additional_calculation"]
+        print(f"ชั่วโมงนอกเวลา {len(outside)} entry: Time Entry Calculation = {calc!r}"
+              f"{'' if ot_eligible else ' (ตำแหน่งเบิก OT ไม่ได้ comment ไม่ใส่คำว่า OT)'}")
 
     dates = {r.date for r in rows}
     under = [w for w in warns if w[1] == "UNDER_8H" and w[0] in dates]
@@ -581,13 +637,13 @@ def main(argv=None) -> int:
         page = connect(pw, cfg, args.port)
         page.bring_to_front()  # prompt ของ Workday ปิดเองถ้าหน้าต่างไม่มี focus
         wait_enter_time(page, cfg)
-        ui = Workday(page, args.dry_run, wd["date_format"], wd["fields"])
+        ui = Workday(page, args.dry_run, wd["date_format"], wd["fields"], ot_eligible)
         print("ระหว่างกรอก อย่าคลิกในหน้าต่าง browser\n", flush=True)
 
         events_by_date: dict[dt.date, list[str]] = {}
         for row in rows:
             tag = f"{row.date} {row.contract:<9} {row.start}-{row.end} {row.category:<7}"
-            if row.day_type == "Leave" and wd.get("skip_leave_days", True):
+            if row.day_type == "Leave" and skip_leave:
                 results.append((row, "skipped", "วันลา: ไม่กรอกอัตโนมัติ (เบิก OT วันลาไม่ได้) ตรวจและตัดสินใจเอง"))
                 print(f"SKIP  {tag} วันลา")
                 continue
@@ -642,8 +698,8 @@ def main(argv=None) -> int:
             writer = csv.writer(f)
             writer.writerow(["Date", "Contract", "Role", "Start", "End", "Hours", "Category", "Status", "Detail"])
             for row, status, detail in results:
-                writer.writerow([row.date, row.contract, row.role, row.start, row.end, row.hours, row.category,
-                                 status, detail])
+                writer.writerow([row.date, csv_safe(row.contract), csv_safe(row.role), row.start, row.end, row.hours,
+                                 row.category, status, csv_safe(detail)])
         count = lambda s: sum(1 for _, st, _ in results if st == s)  # noqa: E731
         print(f"\nสรุป: กรอกสำเร็จ {count('filled')}, dry-run {count('dry-run')}, "
               f"ข้าม {count('skipped')}, error {count('error')}  ->  {report}")
