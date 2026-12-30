@@ -45,6 +45,9 @@ DEFAULT_CONFIG = {
     "ot_eligible": None,
     "regular_window": "08:00-18:00",
     "min_regular_hours": 8,
+    # Regular ต่อวันไม่เกินนี้ ส่วนที่เกินไม่นับ (หักช่วงพักเที่ยงก่อน แล้วหักจากช่วงท้ายสุดของวัน) null = ไม่จำกัด
+    # เช่น 08:00-19:00 กับ regular_window 08:00-18:00 = Regular 8 (ไม่นับ 12:00-13:00, 17:00-18:00) + OT 18:00-19:00
+    "max_regular_hours": 8,
     "pad_regular_from_hours": 6,
     "lunch_deduction": False,
     "lunch_window": "12:00-13:00",
@@ -423,10 +426,11 @@ class Entry:
     category: str
     job: str
     note: str = ""
+    deduct: int = 0      # นาทีที่ไม่นับ (Regular เกิน max_regular_hours) start/end ยังเป็นเวลาทำงานจริง
 
     @property
     def hours(self) -> float:
-        return (self.end - self.start) / 60
+        return (self.end - self.start - self.deduct) / 60
 
 
 @dataclass
@@ -500,6 +504,57 @@ def pad_regular(entries: list[Entry], need: int, cfg: dict) -> tuple[list[Entry]
         else:
             out.append(e)
     return out, sorted(added)
+
+
+def merge_ranges(segs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    out: list[list[int]] = []
+    for s, e in sorted(segs):
+        if out and s <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], e)
+        else:
+            out.append([s, e])
+    return [(s, e) for s, e in out]
+
+
+def regular_minutes(entries: list[Entry]) -> int:
+    regs = [e for e in entries if e.category == REGULAR]
+    return union_minutes([(e.start, e.end) for e in regs]) - sum(e.deduct for e in regs)
+
+
+def cap_regular(entries: list[Entry], cfg: dict) -> list[tuple[int, int]]:
+    """Regular ของวันเกิน max_regular_hours: ไม่นับช่วงพักเที่ยงก่อน แล้วไม่นับช่วงท้ายสุดของวัน
+    ตั้ง deduct ของ entry ที่โดนหัก และคืนช่วงที่ไม่นับ"""
+    limit = cfg.get("max_regular_hours")
+    regs = [e for e in entries if e.category == REGULAR]
+    if limit is None or not regs:
+        return []
+    covered = merge_ranges([(e.start, e.end) for e in regs])
+    excess = sum(e - s for s, e in covered) - round(float(limit) * 60)
+    if excess <= 0:
+        return []
+    cuts: list[tuple[int, int]] = []
+    lunch_s, lunch_e = parse_window(cfg["lunch_window"])
+    for s, e in covered:
+        a, b = max(s, lunch_s), min(e, lunch_e)
+        if a < b and excess > 0:
+            n = min(b - a, excess)
+            cuts.append((a, a + n))
+            excess -= n
+    for s, e in reversed(covered):
+        for ps, pe in reversed(subtract((s, e), cuts)):
+            if excess <= 0:
+                break
+            n = min(pe - ps, excess)
+            cuts.append((pe - n, pe))
+            excess -= n
+    cuts.sort()
+    for entry in regs:
+        mine = [(max(entry.start, cs), min(entry.end, ce)) for cs, ce in cuts if cs < entry.end and entry.start < ce]
+        if mine:
+            entry.deduct = min(entry.end - entry.start, sum(b - a for a, b in mine))
+            text = ", ".join(f"{fmt(a)}-{fmt(b)}" for a, b in mine)
+            entry.note = "; ".join(filter(None, [entry.note, f"ไม่นับ {text} (Regular ไม่เกิน {limit:g} ชม./วัน)"]))
+    return cuts
 
 
 def role_key(role: str) -> str:
@@ -628,6 +683,14 @@ def build_entries(days: list[Day], contracts: dict[str, ContractInfo], cfg: dict
             warns.append(Warn(day.date, "PADDED_8H",
                               f"ชั่วโมงปกติ {regular / 60:g} ชม. เติม {text} เป็น {new_regular / 60:g} ชม."))
             regular = new_regular
+        if cap_regular(day_entries, cfg):
+            for x in day_entries:
+                if x.category == REGULAR and x.hours <= 0:
+                    warns.append(Warn(day.date, "NOT_COUNTED",
+                                      f"{x.contract} {fmt(x.start)}-{fmt(x.end)} ไม่ได้กรอก "
+                                      f"(Regular เกิน {cfg['max_regular_hours']:g} ชม./วัน)"))
+            day_entries = [x for x in day_entries if x.hours > 0]
+            regular = regular_minutes(day_entries)
         entries.extend(day_entries)
         if day.day_type == WORKDAY and regular < min_regular:
             warns.append(Warn(day.date, "UNDER_8H",
@@ -771,7 +834,7 @@ def print_summary(entries: list[Entry], warns: list[Warn], days: list[Day], firs
         if not first <= day.date <= last:
             continue
         mine = [e for e in entries if e.date == day.date]
-        reg = union_minutes([(e.start, e.end) for e in mine if e.category == REGULAR]) / 60
+        reg = regular_minutes(mine) / 60
         ot = union_minutes([(e.start, e.end) for e in mine if e.category == OT]) / 60
         detail = ", ".join(f"{e.contract} {fmt(e.start)}-{fmt(e.end)} {e.category}" for e in mine)
         print(f"{day.date:%Y-%m-%d %a} {day.day_type:<9}{reg:>8g}{ot:>6g}  {detail}")

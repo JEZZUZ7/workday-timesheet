@@ -8,6 +8,7 @@ contract_sheet: "Contract"             # หัวตาราง: Prime Contrac
 
 regular_window: "08:00-18:00"          # นอกช่วงนี้ = OT ในวันทำงานปกติ
 min_regular_hours: 8
+max_regular_hours: 8                   # Regular ต่อวันไม่เกินนี้ ส่วนเกินไม่นับ: หักพักเที่ยงก่อน แล้วหักช่วงท้ายวัน (null = ไม่จำกัด)
 pad_regular_from_hours: 6              # Regular >= ค่านี้แต่ไม่ถึง min_regular_hours เติมให้ครบ (null = ไม่เติม)
 lunch_deduction: false
 lunch_window: "12:00-13:00"

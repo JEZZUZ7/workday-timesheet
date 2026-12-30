@@ -11,7 +11,7 @@
       "name": "workday-timesheet",
       "source": "./plugins/workday-timesheet",
       "description": "Fill Workday Enter Time from the team's Excel schedule (Regular/OT split, never submits)",
-      "version": "0.1.5"
+      "version": "0.1.6"
     }
   ]
 }

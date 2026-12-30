@@ -1,7 +1,7 @@
 # workday-timesheet (Claude Code plugin)
 
 Plugin นี้ให้ Claude Code อ่านคอลัมน์ของคุณในไฟล์ตารางงานของทีม (Excel ที่ sync ผ่าน OneDrive)
-แล้วกรอก Workday Enter Time ให้ ระบบแยก Regular และ OT เอง เติม Regular ที่ได้ 6-7 ชม. ให้ครบ 8 และข้ามวันลา
+แล้วกรอก Workday Enter Time ให้ ระบบแยก Regular และ OT เอง Regular ไม่เกิน 8 ชม./วัน (ส่วนเกินไม่นับ: หักพักเที่ยงก่อน แล้วหักช่วงท้ายวัน OT นับตั้งแต่ 18:00) เติม Regular ที่ได้ 6-7 ชม. ให้ครบ 8 และข้ามวันลา
 **ระบบไม่กด Submit** คุณต้องตรวจแล้วกด Submit เอง
 
 ## สิ่งที่ต้องมี
