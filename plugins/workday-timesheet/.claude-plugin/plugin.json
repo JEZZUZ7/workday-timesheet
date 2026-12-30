@@ -1,6 +1,6 @@
 {
   "name": "workday-timesheet",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "repository": "https://github.com/JEZZUZ7/workday-timesheet",
   "description": "Fill Workday Enter Time from the team's Excel schedule (Regular/OT split, never submits)",
   "author": {

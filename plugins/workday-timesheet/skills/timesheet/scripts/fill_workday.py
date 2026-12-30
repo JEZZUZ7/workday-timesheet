@@ -239,9 +239,23 @@ def ot_eligible_of(cfg: dict, override: str | None = None) -> bool | None:
 
 def event_matches(label: str, selected: str, row: Row) -> bool:
     """aria-label ของ calendarevent เช่น 'Not Submitted | <project> | 8 Hours - Billable | <phase> > <task> | <วันที่>'"""
+    return f"| {row.hours:g} Hour" in " ".join(label.split()) and same_task(label, selected, row)
+
+
+def changed_hours(existing: list[str], filled: dict[str, str], row: Row, day_rows: list[Row]) -> str | None:
+    """entry ที่สคริปต์เคยกรอก แต่ใน Workday ชั่วโมงไม่ตรงกับ preview (เช่นกฎการนับชั่วโมงเปลี่ยน)
+    คืน label ของ entry นั้น เพื่อไม่กรอกซ้ำ (entry ที่ตรงกับแถวอื่นของวันเดียวกันพอดีไม่นับ)"""
+    known = filled.get(row.key)
+    if not known:
+        return None
+    claimed = {lb for other in day_rows if other is not row and filled.get(other.key)
+               for lb in existing if event_matches(lb, filled[other.key], other)}
+    return next((lb for lb in existing if lb not in claimed and same_task(lb, known, row)), None)
+
+
+def same_task(label: str, selected: str, row: Row) -> bool:
+    """event เป็น Time Type เดียวกับที่เลือก (ไม่สนชั่วโมง)"""
     label, selected = " ".join(label.split()), " ".join(selected.split())
-    if f"| {row.hours:g} Hour" not in label:
-        return False
     if row.contract == INHOUSE:
         return f"| {selected} |" in label
     project, _, task_path = selected[len(row.contract) + 1:].partition(" > ")
@@ -659,6 +673,13 @@ def main(argv=None) -> int:
                     results.append((row, "skipped", f"มีใน Workday แล้ว: {dup}"))
                     print(f"SKIP  {tag} มีใน Workday แล้ว")
                     continue
+                stale = changed_hours(existing, filled, row, [r for r in rows if r.date == row.date])
+                if stale:  # เคยกรอกแล้วแต่ชั่วโมงใน Workday ไม่ตรงกับ preview: ไม่กรอกซ้ำ ให้ผู้ใช้แก้ Hours เอง
+                    existing.remove(stale)
+                    results.append((row, "mismatch", f"ชั่วโมงใน Workday ไม่ตรง แก้ Hours เป็น {row.hours:g}: "
+                                                     f"{' '.join(stale.split())}"))
+                    print(f"CHECK {tag} มีใน Workday แล้วแต่ชั่วโมงไม่ตรง ต้องแก้ Hours เป็น {row.hours:g} เอง")
+                    continue
                 ui.open_dialog(row.date)
                 selected = ui.fill_entry(row, wd)
                 dup = next((lb for lb in existing if event_matches(lb, selected, row)), None)
@@ -702,7 +723,13 @@ def main(argv=None) -> int:
                                  row.category, status, csv_safe(detail)])
         count = lambda s: sum(1 for _, st, _ in results if st == s)  # noqa: E731
         print(f"\nสรุป: กรอกสำเร็จ {count('filled')}, dry-run {count('dry-run')}, "
-              f"ข้าม {count('skipped')}, error {count('error')}  ->  {report}")
+              f"ข้าม {count('skipped')}, ชั่วโมงไม่ตรง {count('mismatch')}, error {count('error')}  ->  {report}")
+        mismatch = [(row, detail) for row, status, detail in results if status == "mismatch"]
+        if mismatch:
+            print(f"\n!! entry ที่กรอกไว้แล้วแต่ชั่วโมงใน Workday ไม่ตรงกับ preview {len(mismatch)} entry ไม่ได้กรอกซ้ำ"
+                  " ให้เปิด entry นั้นใน Workday แล้วแก้ Hours เอง:")
+            for row, detail in mismatch:
+                print(f"   {row.date} {row.contract} {row.start}-{row.end} {row.category} -> {row.hours:g} ชม.")
         leave = [row for row, status, detail in results if status == "skipped" and detail.startswith("วันลา")]
         if leave:
             print("\n!! วันลาที่มีงาน ไม่ได้กรอกให้ (เบิก OT วันลาไม่ได้) ตัดสินใจและกรอกเอง:")
